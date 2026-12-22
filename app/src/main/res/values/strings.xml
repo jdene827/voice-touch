@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Voice Touch</string>
+    <string name="accessibility_description">배달 콜 등 화면에 트리거 문구가 나타나면 자동으로 마이크로 듣고, 말한 단어와 일치하는 화면의 버튼을 찾아 클릭하거나 밀어서 슬라이드합니다. 화면 내용은 기기 밖으로 보내지 않습니다.</string>
+</resources>
