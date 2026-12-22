@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -280,10 +281,7 @@ class MainActivity : AppCompatActivity() {
         )
         addButton(
             testBox,
-            btn(
-                "수동으로 한 번 듣기",
-                com.google.android.material.R.attr.materialButtonTonalStyle
-            ) { manualListen() }
+            btn("수동으로 한 번 듣기") { manualListen() }
         )
         testBox.addView(
             tv("팝업/바가 뜨면 마이크가 켜집니다. \"수락\", \"거절\", \"밀어 수락\", \"닫기\" 라고 말해 보세요.", 12f)
@@ -387,7 +385,7 @@ class MainActivity : AppCompatActivity() {
         val til = TextInputLayout(this).apply {
             this.hint = hint
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxStrokeColor(col(R.color.primary))
+            setBoxStrokeColorStateList(ColorStateList.valueOf(col(R.color.primary)))
             setHintTextColor(col(R.color.text_secondary))
             setBoxBackgroundColor(col(R.color.surface_variant))
         }
