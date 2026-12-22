@@ -1,7 +1,10 @@
 package com.jdene.voicetouch
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
@@ -27,21 +30,34 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: VoiceTouchAccessibilityService? = null
 
+        const val ACTION_STATE_CHANGED = "com.jdene.voicetouch.STATE_CHANGED"
+
         private const val TAG = "VoiceTouch"
         private const val MAX_NODES = 600
         private const val SWIPE_DURATION_MS = 420L
+        private const val CONTINUOUS_TRIGGER = "상시 듣기"
+
+        /** 매칭 실행 직후 같은 말이 연속으로 두 번 실행되지 않도록 하는 디바운스 */
+        private const val MATCH_DEBOUNCE_MS = 1500L
     }
 
     private val main = Handler(Looper.getMainLooper())
     private var listener: VoiceListenerManager? = null
     private var lastTriggerAt = 0L
+    private var lastMatchAt = 0L
     private var triggerLatched = false
     private var lastScanAt = 0L
+
+    /** 상시 듣기 모드가 실제로 실행 중인지 */
+    val isContinuousListening: Boolean
+        get() = listener?.isContinuous == true
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         listener = VoiceListenerManager(this)
+        syncContinuousMode()
+        notifyStateChanged()
         Log.d(TAG, "Accessibility service connected")
     }
 
@@ -49,6 +65,7 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
         instance = null
         listener?.release()
         listener = null
+        notifyStateChanged()
         super.onDestroy()
     }
 
@@ -57,7 +74,8 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val l = listener ?: return
-        if (l.isListening) return
+        // 상시 듣기 실행 중이거나 이미 듣는 중이면 트리거 스캔을 건너뛴다
+        if (l.isContinuous || l.isListening) return
 
         val now = System.currentTimeMillis()
         if (now - lastScanAt < 120L) return
@@ -78,11 +96,54 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** SharedPreferences 의 상시 듣기 설정과 접근성·마이크 권한 상태를 맞춰 실행/중지한다. */
+    fun syncContinuousMode() {
+        val l = listener ?: return
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val want = Prefs.continuousListen(this) && micGranted
+        if (want) {
+            if (!l.isContinuous) startContinuousListening()
+        } else if (l.isContinuous) {
+            l.stopContinuous()
+            Log.d(TAG, "Continuous listen stopped")
+            notifyStateChanged()
+        }
+    }
+
+    private fun startContinuousListening() {
+        val l = listener ?: return
+        l.startContinuous(object : VoiceListenerManager.Callback {
+            override fun onHeard(text: String, isFinal: Boolean) {
+                handleHeard(CONTINUOUS_TRIGGER, text)
+            }
+
+            override fun onFinished(reason: String, lastHeard: String) {
+                // 상시 듣기 세션의 자동 재시작은 로그를 남기지 않는다.
+                // 권한 상실 등으로 상시 듣기 자체가 멈춘 경우에만 상태를 갱신한다.
+                if (listener?.isContinuous != true) notifyStateChanged()
+            }
+        })
+        Log.d(TAG, "Continuous listen started")
+        notifyStateChanged()
+    }
+
+    private fun notifyStateChanged() {
+        try {
+            sendBroadcast(Intent(ACTION_STATE_CHANGED).setPackage(packageName))
+        } catch (_: Throwable) {
+        }
+    }
+
     /** 메인 화면의 "수동으로 한 번 듣기" 버튼에서 호출 */
     fun startManualListening() {
         val l = listener
         if (l == null) {
             Toast.makeText(this, "접근성 서비스가 아직 연결되지 않았어요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (l.isContinuous) {
+            Toast.makeText(this, "상시 듣기 실행 중이에요 — 계속 듣고 있어요", Toast.LENGTH_SHORT).show()
             return
         }
         if (l.isListening) {
@@ -121,9 +182,14 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
     private fun handleHeard(trigger: String, heard: String) {
         val l = listener ?: return
         if (!l.isListening) return
+        // 매칭 실행 후 1.5초 디바운스 — 같은 말이 연속으로 두 번 실행되지 않게
+        val now = System.currentTimeMillis()
+        if (now - lastMatchAt < MATCH_DEBOUNCE_MS) return
         val nodes = scanNodes()
         val plan = resolveMatch(heard, nodes) ?: return
+        lastMatchAt = now
         // 매칭 즉시 마이크·SCO 해제
+        // (상시 듣기 모드에서는 현재 세션만 끝내고 400ms 뒤 자동 재시작)
         l.stopNow()
         executePlan(trigger, heard, plan)
     }

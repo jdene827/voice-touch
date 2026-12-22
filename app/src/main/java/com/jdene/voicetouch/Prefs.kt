@@ -17,6 +17,9 @@ object Prefs {
     const val DEFAULT_LISTEN_SECONDS = 6
     const val DEFAULT_COOLDOWN_SECONDS = 10
 
+    // 상시 듣기 (항상 마이크 ON) — 배터리·오인식 주의 때문에 기본 OFF
+    const val DEFAULT_CONTINUOUS_LISTEN = false
+
     fun get(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -40,6 +43,13 @@ object Prefs {
     fun cueVibrate(ctx: Context): Boolean = get(ctx).getBoolean("cue_vibrate", true)
 
     fun aliasEnabled(ctx: Context): Boolean = get(ctx).getBoolean("alias_enabled", true)
+
+    fun continuousListen(ctx: Context): Boolean =
+        get(ctx).getBoolean("continuous_listen", DEFAULT_CONTINUOUS_LISTEN)
+
+    fun setContinuousListen(ctx: Context, on: Boolean) {
+        get(ctx).edit().putBoolean("continuous_listen", on).apply()
+    }
 
     fun split(raw: String): List<String> =
         raw.split(',', '\n', ';', '/')

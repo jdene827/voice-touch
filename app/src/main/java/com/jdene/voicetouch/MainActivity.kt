@@ -43,6 +43,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusDot: View
     private lateinit var statusTitle: TextView
     private lateinit var statusSub: TextView
+    private lateinit var modeStatus: TextView
+
+    private lateinit var swContinuous: MaterialSwitch
+    private var suppressContinuousCallback = false
 
     private lateinit var rowAccess: TextView
     private lateinit var btnAccess: MaterialButton
@@ -68,6 +72,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val stateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            renderStatus()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildContent())
@@ -87,11 +97,24 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Throwable) {
         }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                stateReceiver,
+                IntentFilter(VoiceTouchAccessibilityService.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onStop() {
         try {
             unregisterReceiver(logReceiver)
+        } catch (_: Throwable) {
+        }
+        try {
+            unregisterReceiver(stateReceiver)
         } catch (_: Throwable) {
         }
         super.onStop()
@@ -100,6 +123,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (::statusTitle.isInitialized) {
+            VoiceTouchAccessibilityService.instance?.syncContinuousMode()
             renderStatus()
             renderLogs()
         }
@@ -111,6 +135,7 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        VoiceTouchAccessibilityService.instance?.syncContinuousMode()
         renderStatus()
     }
 
@@ -215,7 +240,46 @@ class MainActivity : AppCompatActivity() {
         statusBox.addView(statusRow)
         statusSub = tv("", 12.5f).apply { setPadding(0, dp(4), 0, 0) }
         statusBox.addView(statusSub)
+        modeStatus = tv(
+            "대기 중 (팝업 감지 시 ON)",
+            14f,
+            col(R.color.text_secondary),
+            true
+        ).apply { setPadding(0, dp(8), 0, 0) }
+        statusBox.addView(modeStatus)
         root.addView(statusCard)
+
+        // ---- 상시 듣기 ON/OFF (맨 위 눈에 띄는 카드)
+        val (contCard, contBox) = makeCard("상시 듣기 모드")
+        contCard.strokeColor = col(R.color.primary)
+        contCard.strokeWidth = dp(2)
+        swContinuous = MaterialSwitch(this).apply {
+            text = "상시 듣기 (항상 마이크 ON)"
+            setTextColor(col(R.color.text_primary))
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        contBox.addView(
+            swContinuous,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        contBox.addView(
+            tv(
+                "켜면 콜 팝업이 없어도 계속 듣고 말한 버튼을 찾아 클릭해요. (배터리·오인식 주의)",
+                12.5f
+            ).apply { setPadding(0, 0, 0, dp(4)) }
+        )
+        swContinuous.setOnCheckedChangeListener { _, checked ->
+            if (suppressContinuousCallback) return@setOnCheckedChangeListener
+            Prefs.setContinuousListen(this, checked)
+            applyContinuousToService()
+            renderStatus()
+        }
+        root.addView(contCard)
 
         // ---- 권한 체크리스트
         val (permCard, permBox) = makeCard("권한 체크리스트")
@@ -284,7 +348,7 @@ class MainActivity : AppCompatActivity() {
             btn("수동으로 한 번 듣기") { manualListen() }
         )
         testBox.addView(
-            tv("팝업/바가 뜨면 마이크가 켜집니다. \"수락\", \"거절\", \"밀어 수락\", \"닫기\" 라고 말해 보세요.", 12f)
+            tv("팝업/바가 뜨면 마이크가 켜집니다. \"수락\", \"거절\", \"밀어 수락\", \"닫기\" 라고 말해 보세요. 상시 듣기를 켜면 팝업 없이도 계속 들어요.", 12f)
                 .apply { setPadding(0, dp(2), 0, 0) }
         )
         root.addView(testCard)
@@ -480,15 +544,42 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
         val on = access && mic && bt
+        val contPref = Prefs.continuousListen(this)
+        val contRunning = VoiceTouchAccessibilityService.instance?.isContinuousListening == true
 
         statusDot.background = circle(if (on) col(R.color.success) else col(R.color.danger))
         statusTitle.text = if (on) "ON" else "OFF"
         statusTitle.setTextColor(if (on) col(R.color.success) else col(R.color.danger))
+
+        if (::swContinuous.isInitialized && swContinuous.isChecked != contPref) {
+            suppressContinuousCallback = true
+            swContinuous.isChecked = contPref
+            suppressContinuousCallback = false
+        }
+
+        if (::modeStatus.isInitialized) {
+            when {
+                contRunning -> {
+                    modeStatus.text = "상시 듣기 실행 중 🎤"
+                    modeStatus.setTextColor(col(R.color.accent))
+                }
+                contPref -> {
+                    modeStatus.text = "상시 듣기 ON — 접근성 서비스·마이크 권한을 허용하면 자동 시작"
+                    modeStatus.setTextColor(col(R.color.warning))
+                }
+                else -> {
+                    modeStatus.text = "대기 중 (팝업 감지 시 ON)"
+                    modeStatus.setTextColor(col(R.color.text_secondary))
+                }
+            }
+        }
+
         statusSub.text = when {
-            on -> "준비됨 · 트리거 문구가 뜨면 ${Prefs.listenSeconds(this)}초 동안 자동으로 듣습니다"
             !access -> "접근성 서비스를 켜야 화면을 읽고 클릭·슬라이드할 수 있어요"
             !mic -> "마이크 권한이 필요해요"
-            else -> "블루투스 마이크 권한을 허용해 주세요 (헬멧 인터콤 마이크)"
+            !bt -> "블루투스 마이크 권한을 허용해 주세요 (헬멧 인터콤 마이크)"
+            contRunning -> "상시 듣기 실행 중 — 콜 팝업이 없어도 계속 듣고 말한 버튼을 찾아 클릭합니다"
+            else -> "준비됨 · 트리거 문구가 뜨면 ${Prefs.listenSeconds(this)}초 동안 자동으로 듣습니다"
         }
 
         if (access) {
@@ -540,6 +631,18 @@ class MainActivity : AppCompatActivity() {
         swSound.isChecked = Prefs.cueSound(this)
         swVibrate.isChecked = Prefs.cueVibrate(this)
         swAlias.isChecked = Prefs.aliasEnabled(this)
+        suppressContinuousCallback = true
+        swContinuous.isChecked = Prefs.continuousListen(this)
+        suppressContinuousCallback = false
+    }
+
+    private fun applyContinuousToService() {
+        val svc = VoiceTouchAccessibilityService.instance
+        if (svc != null) {
+            svc.syncContinuousMode()
+        } else if (Prefs.continuousListen(this)) {
+            toast("접근성 서비스를 켜야 상시 듣기가 시작돼요")
+        }
     }
 
     private fun saveSettings() {
@@ -569,8 +672,10 @@ class MainActivity : AppCompatActivity() {
             .putBoolean("cue_sound", true)
             .putBoolean("cue_vibrate", true)
             .putBoolean("alias_enabled", true)
+            .putBoolean("continuous_listen", Prefs.DEFAULT_CONTINUOUS_LISTEN)
             .apply()
         loadSettings()
+        applyContinuousToService()
         toast("기본값으로 복원됨")
         renderStatus()
     }
