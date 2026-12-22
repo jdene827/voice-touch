@@ -387,7 +387,6 @@ class MainActivity : AppCompatActivity() {
             boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
             setBoxStrokeColorStateList(ColorStateList.valueOf(col(R.color.primary)))
             setHintTextColor(col(R.color.text_secondary))
-            setBoxBackgroundColor(col(R.color.surface_variant))
         }
         val et = TextInputEditText(this).apply {
             setText(initial)
