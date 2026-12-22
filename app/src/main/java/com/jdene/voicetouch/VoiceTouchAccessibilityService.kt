@@ -149,6 +149,24 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
         }
 
         val heardNorm = TextMatch.normalize(heard)
+
+        // 띄어쓰기 없이 인식된 경우("밀어수락", "슬라이드수락")도 강제 슬라이드로 처리
+        if (!forceSwipe) {
+            val stripNorms = listOf("밀어서", "슬라이드로", "슬라이드", "밀어", "밀기")
+            for (sp in stripNorms) {
+                if (heardNorm == sp) {
+                    forceSwipe = true
+                    qRaw = ""
+                    break
+                }
+                if (heardNorm.startsWith(sp) && heardNorm.length > sp.length) {
+                    forceSwipe = true
+                    qRaw = heardNorm.removePrefix(sp)
+                    break
+                }
+            }
+        }
+
         val qNorm = TextMatch.normalize(qRaw)
         val candidateQueries = ArrayList<String>()
         if (qNorm.isNotEmpty()) candidateQueries.add(qRaw)
