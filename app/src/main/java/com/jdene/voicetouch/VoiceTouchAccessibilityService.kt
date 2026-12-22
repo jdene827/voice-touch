@@ -114,8 +114,8 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
     private fun startContinuousListening() {
         val l = listener ?: return
         l.startContinuous(object : VoiceListenerManager.Callback {
-            override fun onHeard(text: String, isFinal: Boolean) {
-                handleHeard(CONTINUOUS_TRIGGER, text)
+            override fun onHeard(text: String, isFinal: Boolean, candidates: List<String>) {
+                handleHeard(CONTINUOUS_TRIGGER, text, candidates)
             }
 
             override fun onFinished(reason: String, lastHeard: String) {
@@ -159,8 +159,8 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
             Toast.makeText(this, "듣는 중… 말해 주세요", Toast.LENGTH_SHORT).show()
         }
         l.start(trigger, object : VoiceListenerManager.Callback {
-            override fun onHeard(text: String, isFinal: Boolean) {
-                handleHeard(trigger, text)
+            override fun onHeard(text: String, isFinal: Boolean, candidates: List<String>) {
+                handleHeard(trigger, text, candidates)
             }
 
             override fun onFinished(reason: String, lastHeard: String) {
@@ -179,19 +179,34 @@ class VoiceTouchAccessibilityService : AccessibilityService() {
         })
     }
 
-    private fun handleHeard(trigger: String, heard: String) {
+    private fun handleHeard(trigger: String, heard: String, candidates: List<String> = listOf(heard)) {
         val l = listener ?: return
         if (!l.isListening) return
         // 매칭 실행 후 1.5초 디바운스 — 같은 말이 연속으로 두 번 실행되지 않게
         val now = System.currentTimeMillis()
         if (now - lastMatchAt < MATCH_DEBOUNCE_MS) return
         val nodes = scanNodes()
-        val plan = resolveMatch(heard, nodes) ?: return
+        // 1순위 후보뿐 아니라 인식 후보 최대 5개를 모두 화면 글자와 대조한다
+        val candList = (candidates + heard)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { TextMatch.normalize(it) }
+        var plan: MatchPlan? = null
+        var matchedHeard = heard
+        for (c in candList) {
+            val p = resolveMatch(c, nodes)
+            if (p != null) {
+                plan = p
+                matchedHeard = c
+                break
+            }
+        }
+        val matched = plan ?: return
         lastMatchAt = now
         // 매칭 즉시 마이크·SCO 해제
         // (상시 듣기 모드에서는 현재 세션만 끝내고 400ms 뒤 자동 재시작)
         l.stopNow()
-        executePlan(trigger, heard, plan)
+        executePlan(trigger, matchedHeard, matched)
     }
 
     private fun resolveMatch(heardRaw: String, nodes: List<ScreenNode>): MatchPlan? {

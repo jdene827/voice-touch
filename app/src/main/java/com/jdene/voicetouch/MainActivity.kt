@@ -24,10 +24,12 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.ArrayAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -47,6 +49,13 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var swContinuous: MaterialSwitch
     private var suppressContinuousCallback = false
+
+    // 실시간 마이크 진단 스트립
+    private lateinit var diagState: TextView
+    private lateinit var diagRmsBar: ProgressBar
+    private lateinit var diagRmsValue: TextView
+    private lateinit var diagHeard: TextView
+    private lateinit var diagAvailable: TextView
 
     private lateinit var rowAccess: TextView
     private lateinit var btnAccess: MaterialButton
@@ -78,11 +87,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val telemetryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            renderTelemetry()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildContent())
         loadSettings()
         renderStatus()
+        renderTelemetry()
         renderLogs()
     }
 
@@ -106,6 +122,15 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Throwable) {
         }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                telemetryReceiver,
+                IntentFilter(VoiceTelemetry.ACTION_TELEMETRY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onStop() {
@@ -117,6 +142,10 @@ class MainActivity : AppCompatActivity() {
             unregisterReceiver(stateReceiver)
         } catch (_: Throwable) {
         }
+        try {
+            unregisterReceiver(telemetryReceiver)
+        } catch (_: Throwable) {
+        }
         super.onStop()
     }
 
@@ -125,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         if (::statusTitle.isInitialized) {
             VoiceTouchAccessibilityService.instance?.syncContinuousMode()
             renderStatus()
+            renderTelemetry()
             renderLogs()
         }
     }
@@ -137,6 +167,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         VoiceTouchAccessibilityService.instance?.syncContinuousMode()
         renderStatus()
+        renderTelemetry()
     }
 
     // ------------------------------------------------------------------ UI Build
@@ -273,9 +304,67 @@ class MainActivity : AppCompatActivity() {
                 12.5f
             ).apply { setPadding(0, 0, 0, dp(4)) }
         )
+
+        // ---- 실시간 마이크 진단 스트립 (스위치 바로 아래)
+        val diagBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(col(R.color.surface_variant))
+                cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        diagBox.addView(tv("실시간 마이크 진단 — 말하면 여기를 보세요", 12f, col(R.color.text_secondary), true))
+        val diagStateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        diagState = tv("대기", 15f, col(R.color.text_secondary), true).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        diagRmsValue = tv("- dB", 12f, col(R.color.text_secondary))
+        diagStateRow.addView(diagState)
+        diagStateRow.addView(diagRmsValue)
+        diagBox.addView(diagStateRow)
+        diagRmsBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(col(R.color.accent))
+            progressBackgroundTintList = ColorStateList.valueOf(col(R.color.surface))
+        }
+        diagBox.addView(
+            diagRmsBar,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(10)
+            ).apply { topMargin = dp(2); bottomMargin = dp(2) }
+        )
+        diagHeard = tv("마지막 들린 말: —", 12.5f, col(R.color.text_primary)).apply {
+            setPadding(0, dp(2), 0, 0)
+        }
+        diagBox.addView(diagHeard)
+        diagAvailable = tv("인식기: 확인 전 · 알림 서비스: OFF", 11f, col(R.color.text_secondary)).apply {
+            setPadding(0, dp(2), 0, 0)
+        }
+        diagBox.addView(diagAvailable)
+        contBox.addView(
+            diagBox,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
         swContinuous.setOnCheckedChangeListener { _, checked ->
             if (suppressContinuousCallback) return@setOnCheckedChangeListener
             Prefs.setContinuousListen(this, checked)
+            if (checked && Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1003)
+            }
             applyContinuousToService()
             renderStatus()
         }
@@ -617,6 +706,44 @@ class MainActivity : AppCompatActivity() {
             rowBt.setTextColor(col(R.color.success))
             btnBt.visibility = View.GONE
         }
+        renderTelemetry()
+    }
+
+    // ------------------------------------------------------- Live telemetry
+
+    private fun renderTelemetry() {
+        if (!::diagState.isInitialized) return
+        val kind = VoiceTelemetry.kind
+        val active = VoiceTelemetry.listening || kind != VoiceTelemetry.KIND_IDLE
+        val stateColor = when (kind) {
+            VoiceTelemetry.KIND_READY -> col(R.color.accent)
+            VoiceTelemetry.KIND_SPEECH -> col(R.color.success)
+            VoiceTelemetry.KIND_ERROR -> col(R.color.danger)
+            VoiceTelemetry.KIND_STARTING,
+            VoiceTelemetry.KIND_PROCESSING -> col(R.color.warning)
+            else -> col(R.color.text_secondary)
+        }
+        diagState.text = if (active) VoiceTelemetry.stateText else "대기"
+        diagState.setTextColor(stateColor)
+
+        val db = if (VoiceTelemetry.listening) VoiceTelemetry.rmsdB else 0f
+        diagRmsBar.progress = ((db / 10f) * 100f).toInt().coerceIn(0, 100)
+        diagRmsBar.progressTintList = ColorStateList.valueOf(
+            when {
+                !VoiceTelemetry.listening -> col(R.color.text_secondary)
+                db >= 5f -> col(R.color.success)
+                db >= 2f -> col(R.color.accent)
+                else -> col(R.color.primary)
+            }
+        )
+        diagRmsValue.text = if (VoiceTelemetry.listening) String.format(Locale.US, "%.1f dB", db) else "- dB"
+        diagHeard.text = "마지막 들린 말: ${VoiceTelemetry.lastHeardRaw.ifBlank { "—" }}"
+        val avail = when (VoiceTelemetry.recognitionAvailable) {
+            true -> "사용 가능"
+            false -> "없음(기기 음성인식 서비스 확인 필요)"
+            null -> "확인 전"
+        }
+        diagAvailable.text = "인식기: $avail · ${VoiceTelemetry.fgsNote}"
     }
 
     // --------------------------------------------------------------- Settings
